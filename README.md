@@ -1,5 +1,7 @@
 # sml-metrics
 
+[![CI](https://github.com/sjqtentacles/sml-metrics/actions/workflows/ci.yml/badge.svg)](https://github.com/sjqtentacles/sml-metrics/actions)
+
 Pure [Standard ML](https://en.wikipedia.org/wiki/Standard_ML) implementation of
 **Prometheus-style metrics** — counters, gauges and histograms with the
 **text exposition format** — and **zero dependencies**. Builds and tests

@@ -8,19 +8,33 @@
    family can therefore expose several series (e.g. one per HTTP status code).
 
    Determinism: all real-valued numbers (gauge values, histogram sums and
-   bucket upper bounds) are rendered with a forced decimal point so that output
-   is byte-identical under MLton and Poly/ML.  Thus an upper bound of 1 renders
-   as `le="1.0"`, and a gauge of 21.5 renders as `21.5`.  Counter values and
-   histogram bucket/observation counts are integers. *)
+   bucket upper bounds) are rendered as the shortest decimal that reads back as
+   the same real, with a forced decimal point, so that output is byte-identical
+   under MLton and Poly/ML.  Thus an upper bound of 1 renders as `le="1.0"`,
+   and a gauge of 21.5 renders as `21.5`.  Magnitudes below 1e-17 or from 1e21
+   up use an exponent (`1.0e-20`); the other values are `NaN`, `+Inf`, `-Inf`.
+   Counter values and histogram bucket/observation counts are integers of any
+   size. *)
 signature METRICS =
 sig
   (* A label set: name/value pairs.  Pairs are kept in the order supplied and
-     rendered in that order; a series' identity is independent of pair order. *)
+     rendered in that order; a series' identity is independent of pair order.
+     A pair with an empty value is the same as no pair, and is not rendered. *)
   type labels = (string * string) list
 
   (* Raised by Counter operations that would break monotonicity (a negative
      increment). *)
   exception NonMonotonic
+
+  (* Raised for input that would make [expose] write text Prometheus rejects:
+     - by [new], a metric name outside [a-zA-Z_:][a-zA-Z0-9_:]*, or a bucket
+       bound that is NaN or given twice;
+     - by every operation that updates a series, a label name outside
+       [a-zA-Z_][a-zA-Z0-9_]*, one starting with "__", one given twice, or "le"
+       on a histogram;
+     - by registering a family whose name is already in the registry (a
+       histogram also takes its _bucket, _sum and _count names). *)
+  exception Invalid of string
 
   structure Counter :
     sig
@@ -31,8 +45,12 @@ sig
       val inc   : t -> labels -> unit
       (* Increment by a non-negative amount; raises [NonMonotonic] if negative. *)
       val incBy : t -> labels -> int -> unit
-      (* Current value of the series for [labels] (0 if it does not exist). *)
+      (* Current value of the series for [labels] (0 if it does not exist).
+         Raises [Overflow] if it does not fit an [int]; see [valueInf]. *)
       val value : t -> labels -> int
+      (* [incBy] and [value] without a size limit. *)
+      val incByInf : t -> labels -> IntInf.int -> unit
+      val valueInf : t -> labels -> IntInf.int
     end
 
   structure Gauge :
@@ -56,12 +74,15 @@ sig
     sig
       type t
       (* A new histogram family.  [buckets] are the finite upper bounds; they
-         are sorted ascending and an implicit +Inf bucket is always added. *)
+         are sorted ascending and an implicit +Inf bucket is always added (a +Inf
+         in the list is dropped). *)
       val new          : {name : string, help : string, buckets : real list} -> t
       (* Observe a value into the series for [labels]. *)
       val observe      : t -> labels -> real -> unit
-      (* Total number of observations in the series for [labels]. *)
+      (* Total number of observations in the series for [labels].  Raises
+         [Overflow] if it does not fit an [int]; see [countInf]. *)
       val count        : t -> labels -> int
+      val countInf     : t -> labels -> IntInf.int
       (* Sum of all observed values in the series for [labels]. *)
       val sum          : t -> labels -> real
       (* Cumulative counts paired with each finite upper bound (le semantics:

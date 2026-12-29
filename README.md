@@ -14,7 +14,9 @@ producing byte-identical output.
 line-oriented text format. This library lets an SML program build that output:
 
 - **Counter** — a monotonically increasing integer (`inc`, `incBy`, `value`).
-  A negative `incBy` raises `NonMonotonic`.
+  A negative `incBy` raises `NonMonotonic`. Values have no size limit;
+  `value` raises `Overflow` if one does not fit an `int`, and `valueInf` /
+  `incByInf` work on `IntInf.int`.
 - **Gauge** — a real value that can go up or down (`set`, `inc`, `dec`,
   `incBy`, `decBy`, `value`).
 - **Histogram** — observations bucketed by configurable upper bounds (`le`),
@@ -42,14 +44,21 @@ The renderer follows the Prometheus text format exactly:
   are emitted in the **order they were supplied** (a series' identity is
   independent of pair order).
 - Label values escape `\`, `"` and newline; help text escapes `\` and newline.
+- A label with an empty value is the same as no label, and is not emitted.
+- `Invalid` is raised instead of writing text Prometheus rejects: malformed
+  metric or label names, label names starting with `__`, a label given twice,
+  `le` on a histogram, a NaN or repeated bucket bound, or a metric name already
+  in the registry (a histogram also takes `_bucket`, `_sum` and `_count`).
 - Histograms emit cumulative `_bucket{le="..."}` lines (including `le="+Inf"`),
   then `_sum` and `_count`.
 
 Counter values and histogram counts are integers. All real-valued numbers
-(gauge values, histogram sums and bucket bounds) are rendered with a forced
-decimal point and a leading `-` for negatives, so output is **byte-identical**
-across MLton and Poly/ML. As a result an integer bucket bound of `1` renders as
-`le="1.0"`, and a gauge of `21.5` renders as `21.5`.
+(gauge values, histogram sums and bucket bounds) are rendered as the shortest
+decimal that reads back as the same real, with a forced decimal point and a
+leading `-` for negatives, so output is **byte-identical** across MLton and
+Poly/ML. As a result an integer bucket bound of `1` renders as `le="1.0"`, and a
+gauge of `21.5` renders as `21.5`. Magnitudes below 1e-17 or from 1e21 up use an
+exponent (`1.0e-20`); non-finite values are `NaN`, `+Inf` and `-Inf`.
 
 ## Why
 
@@ -113,6 +122,7 @@ signature METRICS =
 sig
   type labels = (string * string) list
   exception NonMonotonic
+  exception Invalid of string
 
   structure Counter :
     sig
@@ -121,6 +131,8 @@ sig
       val inc   : t -> labels -> unit
       val incBy : t -> labels -> int -> unit
       val value : t -> labels -> int
+      val incByInf : t -> labels -> IntInf.int -> unit
+      val valueInf : t -> labels -> IntInf.int
     end
 
   structure Gauge :
@@ -141,6 +153,7 @@ sig
       val new          : {name : string, help : string, buckets : real list} -> t
       val observe      : t -> labels -> real -> unit
       val count        : t -> labels -> int
+      val countInf     : t -> labels -> IntInf.int
       val sum          : t -> labels -> real
       val bucketCounts : t -> labels -> (real * int) list
     end
@@ -190,7 +203,7 @@ make test        # MLton
 make test-poly   # Poly/ML
 ```
 
-Both compilers report `30 passed, 0 failed`, with byte-identical output.
+Both compilers report `88 passed, 0 failed`, with byte-identical output.
 
 ## License
 

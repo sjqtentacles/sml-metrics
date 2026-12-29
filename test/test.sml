@@ -249,6 +249,19 @@ struct
          (~2.5E300, "-2.5e+300"), (Real.maxFinite, "1.7976931348623157e+308"),
          (Real.posInf, "+Inf"), (Real.negInf, "-Inf"), (zero / zero, "NaN"),
          (~1.0 * zero, "0.0")]
+      (* digits that Real.fromString or Real.fmt of one compiler gets wrong;
+         given as m * 2^e so that no literal has to be read *)
+      fun times2 (r, e) = if e = 0 then r
+                          else if e > 0 then times2 (r * 2.0, e - 1)
+                          else times2 (r / 2.0, e + 1)
+      val () = List.app (fn (m, e, s) => shows (times2 (Real.fromLargeInt m, e), s))
+        [(1, ~792, "3.8392238435728152e-239"), (1, ~990, "9.556619453472961e-299"),
+         (1, ~987, "7.645295562778369e-298"), (1, ~1074, "5.0e-324"),
+         (1, ~1022, "2.2250738585072014e-308"), (1, ~44, "0.00000000000005684341886080802"),
+         (7976991766744273, ~57, "0.05535149954177999"),
+         (5907362807030449, 166, "5.525517065460915e+65"),
+         (4938271560493825, ~2, "1234567890123456.2"),
+         (4938271560493827, ~2, "1234567890123456.8"), (1, 70, "1.1805916207174113e+21")]
 
       (* ===== Large counts ===== *)
       val () = section "counts past 2^31"

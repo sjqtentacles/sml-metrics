@@ -17,25 +17,60 @@ struct
   (* ====================== shared formatting helpers ====================== *)
 
   (* The shortest decimal digits that read back as [r] (finite, > 0), with
-     their exponent: digits d1 d2 .. dn and e stand for d1.d2..dn * 10^e. *)
+     their exponent: digits d1 d2 .. dn and e stand for d1.d2..dn * 10^e.
+     Computed exactly in IntInf, since Real.fromString and Real.fmt are not
+     equally accurate in every compiler. *)
   fun shortestDigits r =
       let
-        fun parse s = Real.fromString s handle Overflow => NONE
+        fun pow (b, n) = IntInf.pow (IntInf.fromInt b, n)
+        (* r = m * 2^x, where m has 53 bits, or fewer for a subnormal; taken in
+           two parts, since adding 0.5 to round is only exact on small ones *)
+        val {man, exp} = Real.toManExp r
+        val top = man * 134217728.0                                 (* 2^27 *)
+        val high = Real.floor top
+        val low = Real.floor ((top - Real.fromInt high) * 67108864.0)  (* 2^26 *)
+        val m = IntInf.fromInt high * 67108864 + IntInf.fromInt low
+        val x = exp - 53
+        val (m, x) = if x < ~1074 then (IntInf.div (m, pow (2, ~1074 - x)), ~1074)
+                     else (m, x)
+        (* in units of 2^(x-2), what reads back as r lies from lo to hi; the
+           ends belong to it when m is even *)
+        val u = x - 2
+        val mid = 4 * m
+        val hi = mid + 2
+        val lo = if m = pow (2, 52) andalso x > ~1074 then mid - 1 else mid - 2
+        val even = IntInf.mod (m, 2) = 0
+        (* 10^k <= r < 10^(k+1) *)
+        val (num, den) = if u >= 0 then (mid * pow (2, u), 1) else (mid, pow (2, ~u))
+        fun len i = size (IntInf.toString i)
+        val k = if num >= den then len (IntInf.div (num, den)) - 1
+                else let val j = len (IntInf.div (den, num)) - 1
+                     in if num * pow (10, j) >= den then ~j else ~j - 1 end
+        (* the nearest number of n digits that reads back as r, if any *)
         fun go n =
-            let val s = Real.fmt (StringCvt.SCI (SOME n)) r
+            let
+              val q = k - n + 1
+              val p = (if q >= 0 then pow (10, q) else 1)
+                      * (if u < 0 then pow (2, ~u) else 1)
+              val d = (if q < 0 then pow (10, ~q) else 1)
+                      * (if u >= 0 then pow (2, u) else 1)
+              fun reads c =
+                  let val v = c * p
+                  in if even then lo * d <= v andalso v <= hi * d
+                     else lo * d < v andalso v < hi * d end
+              val f = IntInf.div (mid * d, p)
+              val below = mid * d - f * p
+              val downFirst = 2 * below < p
+                              orelse (2 * below = p andalso IntInf.mod (f, 2) = 0)
+              val (first, second) = if downFirst then (f, f + 1) else (f + 1, f)
             in
-              if n >= 16 then s
-              else case parse s of
-                       SOME r' => if Real.== (r, r') then s else go (n + 1)
-                     | NONE => go (n + 1)
+              if reads first then (first, n)
+              else if reads second then (second, n)
+              else go (n + 1)
             end
-        val s = go 0
-        val (mant, ex) = Substring.splitl (fn c => c <> #"E") (Substring.full s)
-        val digits = String.translate (fn #"." => "" | c => str c)
-                                      (Substring.string mant)
-        val e = case Int.fromString (Substring.string (Substring.triml 1 ex)) of
-                    SOME e => e | NONE => 0
-        (* a carry in the rounding can leave zeros at the end *)
+        val (c, n) = go 1
+        val digits = IntInf.toString c
+        val e = k + size digits - n      (* f + 1 can be 10^n *)
         fun trim i = if i > 1 andalso String.sub (digits, i - 1) = #"0"
                      then trim (i - 1) else i
       in (String.substring (digits, 0, trim (size digits)), e) end

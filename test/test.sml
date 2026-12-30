@@ -226,6 +226,126 @@ struct
                  (fullGolden, Registry.expose reg)
       val () = checkString "empty registry exposes empty string"
                  ("", Registry.expose (Registry.new ()))
+
+      (* ===== Real formatting ===== *)
+      val () = section "real formatting"
+      fun lines s = String.tokens (fn c => c = #"\n") s
+      fun gaugeText v =
+          let
+            val g = Gauge.new {name = "g", help = "g"}
+            val r = Registry.new ()
+          in
+            Gauge.set g [] v; Registry.gauge r g;
+            String.extract (List.last (lines (Registry.expose r)), 2, NONE)
+          end
+      fun shows (v, s) = checkString ("renders " ^ s) (s, gaugeText v)
+      val zero = Gauge.value (Gauge.new {name = "z", help = "z"}) []
+      val () = List.app shows
+        [(1E~7, "0.0000001"), (1.23456789, "1.23456789"), (~1.5E~9, "-0.0000000015"),
+         (1.0 / 3.0, "0.3333333333333333"), (0.1 + 0.2, "0.30000000000000004"),
+         (100.0, "100.0"), (123456.75, "123456.75"), (999999999.5, "999999999.5"),
+         (1E~17, "0.00000000000000001"), (1E~18, "1.0e-18"), (~1.25E~20, "-1.25e-20"),
+         (1E20, "100000000000000000000.0"), (1E21, "1.0e+21"),
+         (~2.5E300, "-2.5e+300"), (Real.maxFinite, "1.7976931348623157e+308"),
+         (Real.posInf, "+Inf"), (Real.negInf, "-Inf"), (zero / zero, "NaN"),
+         (~1.0 * zero, "0.0")]
+      (* digits that Real.fromString or Real.fmt of one compiler gets wrong;
+         given as m * 2^e so that no literal has to be read *)
+      fun times2 (r, e) = if e = 0 then r
+                          else if e > 0 then times2 (r * 2.0, e - 1)
+                          else times2 (r / 2.0, e + 1)
+      val () = List.app (fn (m, e, s) => shows (times2 (Real.fromLargeInt m, e), s))
+        [(1, ~792, "3.8392238435728152e-239"), (1, ~990, "9.556619453472961e-299"),
+         (1, ~987, "7.645295562778369e-298"), (1, ~1074, "5.0e-324"),
+         (1, ~1022, "2.2250738585072014e-308"), (1, ~44, "0.00000000000005684341886080802"),
+         (7976991766744273, ~57, "0.05535149954177999"),
+         (5907362807030449, 166, "5.525517065460915e+65"),
+         (4938271560493825, ~2, "1234567890123456.2"),
+         (4938271560493827, ~2, "1234567890123456.8"), (1, 70, "1.1805916207174113e+21")]
+
+      (* ===== Large counts ===== *)
+      val () = section "counts past 2^31"
+      val big = Counter.new {name = "big_total", help = "b"}
+      val () = Counter.incBy big [] 2147483647
+      val () = checkInt "value 2^31 - 1" (2147483647, Counter.value big [])
+      val () = Counter.inc big []
+      val regBig = Registry.new ()
+      val () = Registry.counter regBig big
+      val () = checkString "2^31 is exposed"
+                 ("big_total 2147483648", List.last (lines (Registry.expose regBig)))
+      val () = checkString "valueInf"
+                 ("2147483648", IntInf.toString (Counter.valueInf big []))
+      val () = Counter.incByInf big [] (IntInf.pow (10, 30))
+      val () = checkString "incByInf"
+                 ("1000000000000000000002147483648", IntInf.toString (Counter.valueInf big []))
+      val () = checkRaises "value that does not fit" (fn () => Counter.value big [])
+      val () = check "negative incByInf"
+                 ((Counter.incByInf big [] (~1); false) handle NonMonotonic => true)
+      val () = checkString "histogram countInf"
+                 ("3", IntInf.toString (Histogram.countInf hb []))
+
+      (* ===== Rejected input ===== *)
+      val () = section "invalid names, labels and buckets"
+      fun invalid name f =
+          check name ((ignore (f ()); false) handle Invalid _ => true | _ => false)
+      fun newC n = Counter.new {name = n, help = ""}
+      fun newG n = Gauge.new {name = n, help = ""}
+      fun newH (n, bs) = Histogram.new {name = n, help = "", buckets = bs}
+      val () = List.app (fn n => invalid ("counter name \"" ^ n ^ "\"") (fn () => newC n))
+                 ["", "a b", "1a", "a-b", "a\n", "\195\169"]
+      val () = invalid "gauge name" (fn () => newG "a b")
+      val () = invalid "histogram name" (fn () => newH ("a b", [1.0]))
+      val () = check "good names"
+                 (List.all (fn n => (newC n; true) handle _ => false)
+                    ["a", "_a", ":a:b", "A9_z", "a1"])
+      val c1 = newC "c1"
+      val h1 = newH ("h1", [0.5])
+      val () = List.app
+                 (fn (what, ls) => invalid ("label " ^ what) (fn () => Counter.inc c1 ls))
+                 [("empty name", [("", "x")]), ("with a colon", [("a:b", "x")]),
+                  ("with a space", [("a b", "x")]), ("starting with a digit", [("1", "x")]),
+                  ("starting with __", [("__name__", "x")]),
+                  ("given twice", [("a", "1"), ("b", "2"), ("a", "3")]),
+                  ("bad name, empty value", [("a b", "")])]
+      val () = invalid "gauge label" (fn () => Gauge.set (newG "g1") [("a b", "x")] 1.0)
+      val () = invalid "le on a histogram"
+                 (fn () => Histogram.observe h1 [("le", "9")] 0.2)
+      val () = check "le on a counter is allowed"
+                 ((Counter.inc c1 [("le", "9")]; true) handle _ => false)
+      val () = invalid "NaN bucket" (fn () => newH ("h", [1.0, zero / zero, 0.5]))
+      val () = invalid "repeated bucket" (fn () => newH ("h", [1.0, 2.0, 1.0]))
+      val hInf = newH ("h", [Real.posInf, 1.0])
+      val () = checkInt "+Inf bucket is implicit"
+                 (1, List.length (Histogram.bucketCounts hInf []))
+
+      val r1 = Registry.new ()
+      val () = Registry.counter r1 c1
+      val () = invalid "same family twice" (fn () => Registry.counter r1 c1)
+      val () = invalid "same name, other kind" (fn () => Registry.gauge r1 (newG "c1"))
+      val () = Registry.histogram r1 h1
+      val () = List.app
+                 (fn n => invalid ("taken by a histogram: " ^ n)
+                            (fn () => Registry.counter r1 (newC n)))
+                 ["h1", "h1_bucket", "h1_sum", "h1_count"]
+      val () = Registry.gauge r1 (newG "h2_sum")
+      val () = invalid "histogram needs a taken name"
+                 (fn () => Registry.histogram r1 (newH ("h2", [1.0])))
+      val () = checkInt "rejected families are not exposed"
+                 (3, List.length (List.filter (String.isPrefix "# TYPE")
+                                              (lines (Registry.expose r1))))
+
+      (* ===== Empty label values ===== *)
+      val () = section "empty label value = no label"
+      val ce = newC "ce"
+      val () = Counter.inc ce [("a", "")]
+      val () = Counter.inc ce []
+      val () = Counter.inc ce [("b", "1"), ("a", "")]
+      val () = checkInt "same series" (2, Counter.value ce [("z", "")])
+      val regEmpty = Registry.new ()
+      val () = Registry.counter regEmpty ce
+      val () = checkStringList "rendered without the empty label"
+                 (["# HELP ce ", "# TYPE ce counter", "ce 2", "ce{b=\"1\"} 1"],
+                  lines (Registry.expose regEmpty))
     in () end
 
   fun run () = (reset (); runAll (); Harness.run ())
